@@ -451,6 +451,36 @@ def test_each_wheel_event_moves_the_log_one_line():
     assert plain(log.view(10)[0]) == "line 26"
 
 
+def test_log_mouse_positions_follow_terminal_cells_through_release(monkeypatch):
+    copied = []
+    monkeypatch.setattr(tui, "copy_to_clipboard", lambda text, output: copied.append(text))
+    log = tui.ScreenLog()
+    log.write("开头有中文 CODE\n中文 xyz\nhello\n")
+    with create_pipe_input() as inp:
+        area = tui.InputArea(host(footer_parts=lambda: ("m", None, "")), commands={}, files=None,
+                             history=InMemoryHistory(), style=style.pt_style(DARK), log=log,
+                             input=inp, output=Sized(72))
+
+        def drag(start, move, end, expected):
+            # SGR positions are one-based screen cells; Window translates them before LogControl sees them.
+            inp.send_text(f"\x1b[<0;{start}M\x1b[<32;{move}M\x1b[<0;{end}m\r")
+            area.read()
+            highlighted = ["".join(t for st, t in line if "reverse" in st) for line in log.view(10)]
+            assert "\n".join(filter(None, highlighted)) == expected
+            assert copied.pop() == expected
+
+        drag("12;1", "15;1", "15;1", "CODE")
+        drag("15;1", "13;1", "12;1", "CODE")
+        drag("1;3", "4;3", "5;3", "hello")
+        drag("12;1", "4;2", "6;2", "CODE\n中文 x")
+        inp.send_text("\x1b[<0;6;2M\x1b[<0;6;2m\r")
+        area.read()
+        assert not copied and not log.selected()
+        inp.send_text("\x1b[<0;13;1M\x1b[<0;13;1m" * 2 + "\r")
+        area.read()
+        assert copied == ["CODE"]
+
+
 def test_a_drag_copies_the_text_not_the_thread_and_a_double_click_takes_a_word(tmp_path, monkeypatch):
     r, log, _ = screen()
     r.user("question")

@@ -385,7 +385,11 @@ class ScreenLog:
             self.sel = (self.sel[0], (self.top + max(0, min(row, self.height - 1)), col))
         self.on_change()
 
-    def release(self) -> None:
+    def release(self, end: Pos | None = None) -> None:
+        # The last cell may arrive only on release. Keep a double-click's whole word and don't scroll again.
+        with self.lock:
+            if end is not None and self.sel and not self.word:
+                self.sel = self.sel[0], end
         text = self.selected()
         if text:
             self.on_copy(text)
@@ -531,12 +535,21 @@ class LogConsole:
 class LogControl(UIControl):
     def __init__(self, log: ScreenLog) -> None:
         self.log = log
+        self._rows: list[Fragments] = []
+        self._dragging = False
+
+    def _cell(self, row: int, index: int) -> int:
+        # Window sends a character index, but highlighting and copying both use terminal cells.
+        if not 0 <= row < len(self._rows):
+            return index
+        text = "".join(t for _, t in self._rows[row])
+        return get_cwidth(text[:index])
 
     def create_content(self, width: int, height: int) -> UIContent:
         if width != self.log.width:
             self.log.width = width
             self.log.on_width(width)
-        lines = self.log.view(height)
+        lines = self._rows = self.log.view(height)
         return UIContent(get_line=lambda i: lines[i], line_count=len(lines))
 
     def mouse_handler(self, mouse_event: MouseEvent) -> Any:
@@ -546,11 +559,13 @@ class LogControl(UIControl):
         elif kind == MouseEventType.SCROLL_DOWN:
             self.log.scroll(-1)
         elif kind == MouseEventType.MOUSE_DOWN and mouse_event.button == MouseButton.LEFT:
-            self.log.press(at.y, at.x)
-        elif kind == MouseEventType.MOUSE_MOVE and mouse_event.button == MouseButton.LEFT:
-            self.log.drag(at.y, at.x)
-        elif kind == MouseEventType.MOUSE_UP:
-            self.log.release()
+            self._dragging = True
+            self.log.press(at.y, self._cell(at.y, at.x))
+        elif kind == MouseEventType.MOUSE_MOVE and mouse_event.button == MouseButton.LEFT and self._dragging:
+            self.log.drag(at.y, self._cell(at.y, at.x))
+        elif kind == MouseEventType.MOUSE_UP and self._dragging:
+            self._dragging = False
+            self.log.release((self.log.top + at.y, self._cell(at.y, at.x)))
         else:
             return NotImplemented
         return None
