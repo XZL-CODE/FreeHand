@@ -126,7 +126,7 @@ def test_copying_a_collapsed_paste_copies_the_text_without_losing_the_draft(tmp_
         draft = buffer.text
         buffer.cursor_position = draft.index("text")
         buffer.selection_state = SelectionState(draft.index("Pasted"))
-        drv.send("\x03")
+        drv.send("\x1b[99;9u" if tui.MACOS else "\x03")
         wait_until(lambda: copied)
         assert copied == [body] and buffer.text == draft and buffer.selection_state is None
         drv.send("\x03")

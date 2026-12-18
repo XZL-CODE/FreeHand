@@ -1,6 +1,7 @@
 """Appearance changes are terminal input, not keystrokes or messages to the model."""
 from __future__ import annotations
 
+import base64
 import io
 import os
 import re
@@ -78,6 +79,17 @@ def test_pasted_reports_remain_literal_text(chunk_size):
     parser.flush()
     assert [(k.key, k.data) for k in keys] == [(Keys.BracketedPaste, pasted), ("!", "!")]
     assert reports == ["\x1b[?997;1n"]
+
+
+def test_ghostty_copy_and_editor_keys_do_not_leak_sequences_into_the_prompt():
+    keys = []
+    parser = ColorParser(keys.append, lambda m: pytest.fail(m.group()))
+    for ch in "\x1b[99;9u\x1b[99;5u\x1b[118;5u\x1b[27u\x1b[13;2u\x1b[111;9u":
+        parser.feed(ch)
+    parser.feed_and_flush("\x1b[200~\x1b[99;9u\x1b[201~")
+    assert [k.key for k in keys] == [Keys.ControlInsert, Keys.ControlC, Keys.ControlV, Keys.Escape,
+                                     Keys.ControlJ, Keys.Ignore, Keys.BracketedPaste]
+    assert keys[-1].data == "\x1b[99;9u"
 
 
 class Output(DummyOutput):
@@ -275,6 +287,34 @@ class ColorTerminal(Pty):
                     answer = f"\x1b]11;rgb:{rgb}\x1b\\"
                 os.write(self.master, answer.encode())
             pending = pending[end:][-64:]
+
+
+@pytest.mark.skipif(not tui.MACOS, reason="Ghostty's Command key on macOS")
+def test_ghostty_requests_command_keys_only_for_the_selected_draft(tmp_path, isolated_home):
+    configure(tmp_path, "dark")
+    # Force OSC 52 into our PTY instead of using the developer's clipboard.
+    term = Pty([], tmp_path, environment(tmp_path, isolated_home, TERM_PROGRAM="ghostty", SSH_CONNECTION="test"))
+    try:
+        term.wait_for("Ask anything")
+        term.send("prefix 中文 suffix")
+        term.wait_for("prefix 中文 suffix")
+        assert "\x1b[>1u" not in term.raw
+        drag = "\x1b[<0;10;28M\x1b[<32;14;28M\x1b[<0;14;28m"
+        term.send(drag)
+        wait_until(lambda: "\x1b[>1u" in term.raw, what="Command key reporting for the selection")
+        assert "\x1b]52;" not in term.raw
+        term.send("\x1b[99;9u")
+        wait_until(lambda: "\x1b[<u" in term.raw, what="normal keyboard after copy")
+        assert "\x1b]52;c;" + base64.b64encode("中文".encode()).decode() + "\x07" in term.raw
+        term.send(drag)
+        wait_until(lambda: term.raw.count("\x1b[>1u") == 2, what="a second selection")
+        term.send("\x1b[200~replacement\x1b[201~")
+        term.wait_for("replacement")
+        wait_until(lambda: term.raw.count("\x1b[<u") == 2, what="normal keyboard after paste")
+        term.send("\x03\x04")
+        assert term.wait_exit() == 0 and term.raw.count("\x1b]52;") == 1
+    finally:
+        term.close()
 
 
 @pytest.mark.parametrize("notifications", [False, True])

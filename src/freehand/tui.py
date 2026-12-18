@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import textwrap
 import threading
 import time
@@ -54,6 +55,7 @@ SHORTCUTS = [("/", "commands"), ("@", "mention a file"), ("!", "shell command"),
              ("esc", "stop the model"), ("esc esc", "rewind, or clear"), ("ctrl+o", "command output"),
              ("ctrl+v", "paste an image"), ("pgup pgdn", "scroll"), ("ctrl+f", "search"),
              ("alt+↑ ↓", "your messages"), ("ctrl+l", "redraw"), ("ctrl+d", "quit")]
+MACOS = sys.platform == "darwin"
 MENU_ROWS = 8
 OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 # Shift-, Ctrl- and Alt-Enter as terminals that tell them apart send them (CSI u, xterm's modifyOtherKeys): insert a
@@ -128,12 +130,27 @@ def fit(text: str, width: int) -> str:
     return out + "…"
 
 
-def hold_screen(app: Application[Any]) -> None:
+def hold_screen(app: Application[Any], *, draft: Buffer | None = None) -> None:
     """Keep the alternate screen when `app` ends: the session's apps run one after another on one fixed screen,
     and the host leaves it once, at the end. Erasing goes to the top left by absolute position: after a resize the
     terminal may have moved the cursor, and prompt_toolkit's relative moves would then draw everything askew."""
     renderer = app.renderer
     reset, render = renderer.reset, renderer.render
+    # Ghostty's performable:super+c=copy_to_clipboard:mixed only forwards Cmd-C without a native
+    # selection. Request the Kitty encoding just for a selected draft, not the shell or $EDITOR.
+    ghostty = MACOS and os.environ.get("TERM_PROGRAM", "").lower() == "ghostty"
+    command_keys = False
+
+    def keyboard(enabled: bool) -> None:
+        nonlocal command_keys
+        if command_keys != enabled:
+            renderer.output.write_raw("\x1b[>1u" if enabled else "\x1b[<u")
+            renderer.output.flush()
+            command_keys = enabled
+
+    def reset_screen(_scroll: bool = False, leave_alternate_screen: bool = True) -> None:
+        keyboard(False)
+        reset(_scroll, False)
 
     def render_unless_done(app: Any, layout: Any, is_done: bool = False) -> None:
         if is_done:                    # the "done" frame moves the cursor below the screen, which scrolls it a line
@@ -141,6 +158,8 @@ def hold_screen(app: Application[Any]) -> None:
             renderer.output.flush()
             return
         render(app, layout, is_done)
+        if ghostty and draft is not None:
+            keyboard(app.current_buffer is draft and draft.selection_state is not None)
 
     def erase(leave_alternate_screen: bool = True) -> None:
         out = renderer.output
@@ -148,10 +167,10 @@ def hold_screen(app: Application[Any]) -> None:
         out.cursor_goto(0, 0)
         out.erase_screen()
         out.flush()
-        reset(False, False)
+        reset_screen()
 
     renderer.render = render_unless_done  # type: ignore[method-assign]
-    renderer.reset = lambda _scroll=False, leave_alternate_screen=True: reset(_scroll, False)  # type: ignore[method-assign]
+    renderer.reset = reset_screen  # type: ignore[method-assign]
     renderer.erase = erase  # type: ignore[method-assign]
 
 
@@ -789,7 +808,7 @@ class InputArea:
                                mouse_support=Condition(lambda: log is not None and mouse_capture[0]),
                                editing_mode=EditingMode.VI if vim else EditingMode.EMACS)
         if log is not None:
-            hold_screen(self.app)
+            hold_screen(self.app, draft=self.buffer)
             log.on_copy = self._copy
         self.app.ttimeoutlen = 0.1            # a lone Esc acts at once; Esc then Enter still adds a line
         self.app.timeoutlen = 0.15            # (Esc is also the start of Esc-Enter: wait for that only briefly)
@@ -1161,9 +1180,6 @@ class InputArea:
         def _(event: Any) -> None:
             if self.finding:
                 self.end_find()
-            elif self.buffer.selection_state and (text := self.buffer.copy_selection().text):
-                expand = getattr(self.host, "expand_pastes", lambda text: text)
-                self._copy(expand(text))
             elif self.host.busy:
                 self.host.interrupt()
             elif self.buffer.text:
@@ -1173,6 +1189,13 @@ class InputArea:
             else:
                 self.last_ctrl_c = time.time()
                 self.flash("Press Ctrl-C again to quit", 1.5)
+
+        @kb.add(Keys.ControlInsert)
+        @kb.add("c-c", filter=typing & Condition(lambda: not MACOS and self.buffer.selection_state is not None))
+        def _(event: Any) -> None:
+            if not self.finding and self.buffer.selection_state and (text := self.buffer.copy_selection().text):
+                expand = getattr(self.host, "expand_pastes", lambda text: text)
+                self._copy(expand(text))
 
         @kb.add("c-d", filter=typing)
         def _(event: Any) -> None:

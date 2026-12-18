@@ -26,6 +26,7 @@ from rich.text import Text
 from fakes import FakeResponses, call, say
 from freehand import inputs, session, style, tui, ui
 from freehand.runtime import agent as runtime
+from freehand.terminal_theme import TerminalTheme
 from repl_driver import Driver, wait_until
 
 DARK = style.PALETTES["dark"]
@@ -482,7 +483,9 @@ def test_log_mouse_positions_follow_terminal_cells_through_release(monkeypatch):
 
 
 @pytest.mark.parametrize("busy", [False, True])
-def test_ctrl_c_copies_the_draft_selection_before_clearing_or_interrupting(monkeypatch, busy):
+@pytest.mark.parametrize("mac,copy", [(False, "\x03"), (True, "\x1b[99;9u"), (True, "\x1b[99;73u")])
+def test_copying_the_draft_selection_does_not_clear_or_interrupt(monkeypatch, busy, mac, copy):
+    monkeypatch.setattr(tui, "MACOS", mac)
     copied, interrupted = [], []
     monkeypatch.setattr(tui, "copy_to_clipboard", lambda text, output: copied.append(text))
     h = host(footer_parts=lambda: ("m", None, ""), interrupt=lambda: interrupted.append(True))
@@ -491,11 +494,30 @@ def test_ctrl_c_copies_the_draft_selection_before_clearing_or_interrupting(monke
         area = tui.InputArea(h, commands={}, files=None, history=InMemoryHistory(), style=style.pt_style(DARK),
                              input=inp, output=Sized(72, 24), log=tui.ScreenLog())
         # The draft is two rows above the bottom. Select the three letters after the wide characters.
-        inp.send_text("\x1b[<0;8;22M\x1b[<32;11;22M\x1b[<0;11;22m\x03\r")
+        TerminalTheme(inp, area.app.output, lambda _: None)
+        inp.send_text("\x1b[<0;8;22M\x1b[<32;11;22M\x1b[<0;11;22m" + copy + "\r")
         assert area.read("草稿 ABC 结束") == "草稿 ABC 结束"
         assert copied == ["ABC"] and not interrupted and area.buffer.selection_state is None
         inp.send_text("\x03\r")
         assert area.read("draft") == ("draft" if busy else "")
+        assert bool(interrupted) == busy
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_command_c_without_a_selection_is_not_ctrl_c(monkeypatch, busy):
+    monkeypatch.setattr(tui, "MACOS", True)
+    monkeypatch.setattr(tui, "copy_to_clipboard", lambda *_: pytest.fail("nothing selected"))
+    interrupted = []
+    h = host(footer_parts=lambda: ("m", None, ""), interrupt=lambda: interrupted.append(True))
+    h.busy = busy
+    with create_pipe_input() as inp:
+        area = tui.InputArea(h, commands={}, files=None, history=InMemoryHistory(), style=style.pt_style(DARK),
+                             input=inp, output=Sized(72, 24), log=tui.ScreenLog())
+        TerminalTheme(inp, area.app.output, lambda _: None)
+        inp.send_text("\x1b[99;9u\x1b[99;9u\r")
+        assert area.read("draft") == "draft" and not interrupted
+        inp.send_text("\x1b[<0;8;22M\x1b[<32;11;22M\x1b[<0;11;22m\x1b[99;5u\r")
+        assert area.read("草稿 ABC 结束") == ("草稿 ABC 结束" if busy else "")
         assert bool(interrupted) == busy
 
 

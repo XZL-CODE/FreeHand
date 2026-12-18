@@ -4,7 +4,9 @@ from __future__ import annotations
 import re
 from typing import Any, Callable
 
+from prompt_toolkit.input.ansi_escape_sequences import ANSI_SEQUENCES
 from prompt_toolkit.input.vt100_parser import Vt100Parser
+from prompt_toolkit.keys import Keys
 from prompt_toolkit.output.plain_text import PlainTextOutput
 
 from freehand import style
@@ -26,6 +28,29 @@ class ColorParser(Vt100Parser):
     def reset(self, request: bool = False) -> None:
         self.pending = ""
         super().reset(request)
+
+    def _get_match(self, prefix: str) -> Any:
+        # Ghostty encodes other shortcuts as CSI u too while a draft is selected. Unknown combinations
+        # must not turn into an Escape (which stops a task) followed by literal text in the draft.
+        key = super()._get_match(prefix)
+        if key is not None or not prefix.endswith("u"):
+            return key
+        match = re.fullmatch(r"\x1b\[([0-9]{1,7})(?:;([0-9]{1,3}))?u", prefix)
+        if not match:
+            return None
+        code = int(match[1])
+        mods = (int(match[2] or 1) - 1) & ~0xC0       # ignore Caps Lock and Num Lock
+        if mods == 8 and code == ord("c"):
+            return Keys.ControlInsert                # copy, never the interrupt key
+        if mods == 4 and ord("a") <= code <= ord("z"):
+            return ANSI_SEQUENCES[chr(code - 96)]
+        if mods == 2 and 32 <= code <= 126:
+            return Keys.Escape, chr(code)
+        if mods == 1 and code == 9:
+            return Keys.BackTab
+        if not mods and code in (9, 13, 27, 127):
+            return ANSI_SEQUENCES[chr(code)]
+        return Keys.Ignore
 
     def feed(self, data: str) -> None:
         self.pending += data
