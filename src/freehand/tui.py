@@ -680,6 +680,14 @@ class InputBuffer(Buffer):
         finally:
             self._restoring = False
 
+    def insert_paste(self, text: str | None) -> None:
+        # A failed image paste must not remove the selected part of a draft.
+        if not text:
+            return
+        if self.selection_state is not None:
+            self.cut_selection()
+        self.insert_text(text)
+
     def paste_clipboard_data(self, data: ClipboardData, paste_mode: PasteMode = PasteMode.EMACS,
                              count: int = 1) -> None:
         original = self.document
@@ -782,14 +790,14 @@ class InputArea:
                                editing_mode=EditingMode.VI if vim else EditingMode.EMACS)
         if log is not None:
             hold_screen(self.app)
-
-            def copied(text: str) -> None:
-                copy_to_clipboard(text, self.app.output)
-                self.flash(f"Copied {len(text)} characters", 2.0)
-            log.on_copy = copied
+            log.on_copy = self._copy
         self.app.ttimeoutlen = 0.1            # a lone Esc acts at once; Esc then Enter still adds a line
         self.app.timeoutlen = 0.15            # (Esc is also the start of Esc-Enter: wait for that only briefly)
         threading.Thread(target=self._animate, daemon=True).start()
+
+    def _copy(self, text: str) -> None:
+        copy_to_clipboard(text, self.app.output)
+        self.flash(f"Copied {len(text)} characters", 2.0)
 
     def _animate(self) -> None:
         """While the model works the activity line's light moves: redraw it often enough to look smooth."""
@@ -1153,6 +1161,9 @@ class InputArea:
         def _(event: Any) -> None:
             if self.finding:
                 self.end_find()
+            elif self.buffer.selection_state and (text := self.buffer.copy_selection().text):
+                expand = getattr(self.host, "expand_pastes", lambda text: text)
+                self._copy(expand(text))
             elif self.host.busy:
                 self.host.interrupt()
             elif self.buffer.text:
@@ -1189,9 +1200,7 @@ class InputArea:
 
         @kb.add("c-v", filter=typing)
         def _(event: Any) -> None:
-            token = self.host.paste_image()
-            if token:
-                self.buffer.insert_text(token)
+            self.buffer.insert_paste(self.host.paste_image())
 
         @kb.add("c-o")
         def _(event: Any) -> None:
@@ -1263,7 +1272,8 @@ class InputArea:
             if self.finding:
                 self.find.insert_text(event.data.replace("\n", " "))
                 return
-            self.buffer.insert_text(self.host.on_paste(event.data.replace("\r\n", "\n").replace("\r", "\n")))
+            data = event.data.replace("\r\n", "\n").replace("\r", "\n")
+            self.buffer.insert_paste(self.host.on_paste(data))
 
         return kb
 

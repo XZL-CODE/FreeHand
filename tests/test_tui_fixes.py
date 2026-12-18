@@ -481,6 +481,36 @@ def test_log_mouse_positions_follow_terminal_cells_through_release(monkeypatch):
         assert copied == ["CODE"]
 
 
+@pytest.mark.parametrize("busy", [False, True])
+def test_ctrl_c_copies_the_draft_selection_before_clearing_or_interrupting(monkeypatch, busy):
+    copied, interrupted = [], []
+    monkeypatch.setattr(tui, "copy_to_clipboard", lambda text, output: copied.append(text))
+    h = host(footer_parts=lambda: ("m", None, ""), interrupt=lambda: interrupted.append(True))
+    h.busy = busy
+    with create_pipe_input() as inp:
+        area = tui.InputArea(h, commands={}, files=None, history=InMemoryHistory(), style=style.pt_style(DARK),
+                             input=inp, output=Sized(72, 24), log=tui.ScreenLog())
+        # The draft is two rows above the bottom. Select the three letters after the wide characters.
+        inp.send_text("\x1b[<0;8;22M\x1b[<32;11;22M\x1b[<0;11;22m\x03\r")
+        assert area.read("草稿 ABC 结束") == "草稿 ABC 结束"
+        assert copied == ["ABC"] and not interrupted and area.buffer.selection_state is None
+        inp.send_text("\x03\r")
+        assert area.read("draft") == ("draft" if busy else "")
+        assert bool(interrupted) == busy
+
+
+def test_pasting_over_a_backwards_selection_replaces_it_without_copying(monkeypatch):
+    copied = []
+    monkeypatch.setattr(tui, "copy_to_clipboard", lambda text, output: copied.append(text))
+    h = host(footer_parts=lambda: ("m", None, ""), on_paste=lambda s: s)
+    with create_pipe_input() as inp:
+        area = tui.InputArea(h, commands={}, files=None, history=InMemoryHistory(), style=style.pt_style(DARK),
+                             input=inp, output=Sized(72, 24), log=tui.ScreenLog())
+        inp.send_text("\x1b[<0;11;22M\x1b[<32;8;22M\x1b[<0;8;22m\x1b[200~新\r\n文本\x1b[201~\r")
+        assert area.read("草稿 ABC 结束") == "草稿 新\n文本 结束"
+        assert not copied
+
+
 def test_a_drag_copies_the_text_not_the_thread_and_a_double_click_takes_a_word(tmp_path, monkeypatch):
     r, log, _ = screen()
     r.user("question")

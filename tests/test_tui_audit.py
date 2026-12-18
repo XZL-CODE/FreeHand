@@ -101,6 +101,41 @@ def test_cutting_a_partial_selection_copies_the_whole_token_for_yank():
     assert buffer.text == " [Image #2]"
 
 
+def test_pasting_over_part_of_a_token_replaces_it_whole_only_on_success():
+    draft = "before [Pasted text #1 +30 lines] after"
+    buffer = tui.InputBuffer(document=Document(draft, draft.index("text")))
+    buffer.selection_state = SelectionState(draft.index("Pasted"))
+    buffer.insert_paste(None)
+    assert buffer.text == draft and buffer.selection_state is not None
+    buffer.save_to_undo_stack()
+    buffer.insert_paste("[Image #1]")
+    assert buffer.text == "before [Image #1] after" and buffer.selection_state is None
+    buffer.undo()
+    assert buffer.text == draft
+
+
+def test_copying_a_collapsed_paste_copies_the_text_without_losing_the_draft(tmp_path, monkeypatch):
+    copied = []
+    monkeypatch.setattr(tui, "copy_to_clipboard", lambda text, output: copied.append(text))
+    srv, drv = started(tmp_path, [])
+    try:
+        body = "输入内容\n" * 30
+        drv.send("\x1b[200~" + body + "\x1b[201~")
+        buffer = drv.app.prompt.buffer
+        wait_until(lambda: "[Pasted text" in buffer.text)
+        draft = buffer.text
+        buffer.cursor_position = draft.index("text")
+        buffer.selection_state = SelectionState(draft.index("Pasted"))
+        drv.send("\x03")
+        wait_until(lambda: copied)
+        assert copied == [body] and buffer.text == draft and buffer.selection_state is None
+        drv.send("\x03")
+        wait_until(lambda: not buffer.text)
+        drv.quit()
+    finally:
+        srv.close()
+
+
 def test_returning_a_paste_before_a_pasted_draft_preserves_both_placeholders(tmp_path):
     srv, drv = started(tmp_path, [])
     try:
